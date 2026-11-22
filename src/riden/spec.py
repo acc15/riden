@@ -236,6 +236,7 @@ def riden_spec(
             Field.I_SCALE: Register(0, 0, read_i_scale, deps=range_deps),
             Field.I_TOLERANCE: Register(0, 0, read_const(I_TOLERANCE)),
             Field.OCP_TOLERANCE: Register(0, 0, read_const(OCP_TOLERANCE)),
+            Field.I_RANGE_SWITCHABLE: Register(0, 0, read_const(switched)),
             Field.P_MAX: Register(0, 0, read_const(v_max * max(i_maxes))),
             Field.P_SCALE: Register(0, 0, read_const(p_scale)),
             Field.BAT_EN: Register(32, 1, read_single(bool)),

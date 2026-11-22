@@ -242,6 +242,7 @@ see the RD6012P section below.
 | `I_SCALE` | raw units per ampere of the selected output range |
 | `I_TOLERANCE` | extra amperes accepted by `I_SET` and preset I |
 | `OCP_TOLERANCE` | extra amperes accepted by preset OCP |
+| `I_RANGE_SWITCHABLE` | whether the model has a selectable current range |
 | `P_MAX` | nominal rated power, W (`v_max * max(i_max)`) |
 | `P_SCALE` | raw units per watt |
 | `m*_i_max`, `m*_i_scale` | current limit and scale of one preset |
@@ -498,8 +499,9 @@ already been applied.
 
 ## Tk UI
 
-`scripts/tk_ui.py` is a small Tkinter demo: live readings, setpoints applied
-with Enter and an output toggle, polled every 500 ms.
+The repository ships a small Tkinter demo in `scripts/tk_ui.py`: live readings,
+setpoints applied with Enter and an output toggle, polled every 500 ms. It is
+not part of the installed package; run it from a source checkout:
 
 ```sh
 uv run scripts/tk_ui.py "bt://E1:F9:C6:24:71:C8"

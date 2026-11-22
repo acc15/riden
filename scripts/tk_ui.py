@@ -7,6 +7,8 @@ Run with a serial path or a Bluetooth URL::
 """
 
 import asyncio
+import logging
+import math
 import sys
 import threading
 import tkinter as tk
@@ -17,8 +19,25 @@ import config
 
 from riden import Field, Mode, Riden
 
-FIELDS = (Field.V, Field.I, Field.P, Field.EN, Field.MODE)
-INITIAL_FIELDS = (Field.V_SET, Field.I_SET)
+log = logging.getLogger(__name__)
+
+FIELDS = (
+    Field.V_SET,
+    Field.I_SET,
+    Field.V,
+    Field.I,
+    Field.P,
+    Field.EN,
+    Field.MODE,
+    Field.V_SCALE,
+    Field.I_SCALE,
+    Field.P_SCALE,
+    Field.V_MAX,
+    Field.V_TOLERANCE,
+    Field.I_MAX,
+    Field.I_TOLERANCE,
+)
+POLL_MS = 500
 
 GAP = 24
 
@@ -31,6 +50,9 @@ DSEG = "DSEG7 Classic"
 # together with the DSEG digits.
 SCALE = 2
 
+BG = "black"
+FG = "white"
+
 # Output button colours.
 EN_ON = "#1e7d1e"
 EN_ON_ACTIVE = "#2a9c2a"
@@ -39,93 +61,104 @@ EN_OFF_ACTIVE = "#333333"
 # Background tint of the I reading while the output is in CC.
 MODE_CC = "#3d2b00"
 
+# Entry background: it holds the device value / it does not.
+MATCH = "#0e2e0e"
+INVALID = "#b02020"
+
+
+def _decimals(scale: int) -> int:
+    """Fraction digits implied by a raw-units-per-unit scale."""
+    return min(4, len(str(int(scale))) - 1)
+
+
+def _fixed(value: float, scale: int) -> str:
+    """Format ``value`` with exactly the precision of ``scale``."""
+    return f"{float(value):.{_decimals(scale)}f}"
+
+
+def _quantize(value: float, scale: int, maximum: float, tolerance: float) -> float:
+    """Clamp to ``0..maximum + tolerance`` and round to the device scale."""
+    raw = round(value * scale)
+    limit = round((maximum + tolerance) * scale)
+    return min(max(raw, 0), limit) / scale
+
 
 class App:
     def __init__(self, root: tk.Tk, url: str) -> None:
         self.root = root
         self.url = url
         self.dseg = DSEG in tkfont.families(root)
-        family = DSEG if self.dseg else "monospace"
-        self.digits = tkfont.Font(family=family, size=round(20 * SCALE))
+        self.digits = tkfont.Font(family=DSEG if self.dseg else "monospace", size=round(20 * SCALE))
         self.requests: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self.loop = asyncio.new_event_loop()
-        self.ready = False
-        self.pending = False
-        self.en: bool | None = None
-        self.mode: Mode | None = None
         self.error: Exception | None = None
         self.closing = False
-        self.invalid: set[tk.Entry] = set()
+        self.dirty: set[str] = set()  # setpoints edited but not written yet
+        self.awaiting: set[str] = set()  # setpoints written, no reply yet
+        self.limits: dict[str, tuple[int, float, float]] = {}  # scale, max, tolerance
 
-        self.v = tk.StringVar(value=self._number(0))
-        self.i = tk.StringVar(value=self._number(0))
-        self.p = tk.StringVar(value=self._number(0))
-
-        root.configure(background="black")
-        self.body = tk.Frame(root, padx=GAP, pady=GAP, background="black")
-        self.body.grid(row=0, column=0, sticky="nsew")
+        root.configure(background=BG)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
+        body = tk.Frame(root, padx=GAP, pady=GAP, background=BG)
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(2, weight=1)
 
-        self.v_set = self._entry()
-        self.i_set = self._entry()
+        self._vars: list[tk.StringVar] = []  # Tk variables die with their Python object
+        self.entries = {key: self._entry(body, key) for key in ("v_set", "i_set")}
         self.en_button = tk.Button(
-            self.body,
+            body,
             text="?",
             command=self.toggle_en,
             state="disabled",
-            background="black",
-            foreground="white",
+            background=BG,
+            foreground=FG,
             activebackground=EN_OFF_ACTIVE,
-            activeforeground="white",
+            activeforeground=FG,
         )
 
-        self.value_labels: dict[str, tk.Label] = {}
-        for row, (label, value) in enumerate((("V", self.v), ("I", self.i), ("P", self.p))):
+        self.readings: dict[str, tk.Label] = {}
+        controls = (self.entries["v_set"], self.entries["i_set"], self.en_button)
+        for row, (key, control) in enumerate(zip(("v", "i", "p"), controls)):
             pady = (0, GAP) if row < 2 else 0
-            tk.Label(
-                self.body, text=label, anchor="w", background="black", foreground="white"
-            ).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=pady)
-            value_label = tk.Label(
-                self.body,
-                textvariable=value,
-                anchor="w",
-                background="black",
+            tk.Label(body, text=key.upper(), background=BG, foreground=FG).grid(
+                row=row, column=0, sticky="w", padx=(0, 10), pady=pady
+            )
+            reading = tk.Label(
+                body,
+                text=self._number(0, 10000),
+                background=BG,
                 foreground="red",
                 font=self.digits,
             )
-            value_label.grid(row=row, column=1, sticky="w", pady=pady)
-            self.value_labels[label] = value_label
+            reading.grid(row=row, column=1, sticky="w", pady=pady)
+            self.readings[key] = reading
+            control.grid(row=row, column=2, sticky="we", padx=(GAP, 0), pady=pady)
 
-        self.v_set.grid(row=0, column=2, sticky="we", padx=(GAP, 0), pady=(0, GAP))
-        self.i_set.grid(row=1, column=2, sticky="we", padx=(GAP, 0), pady=(0, GAP))
-        self.en_button.grid(row=2, column=2, sticky="we", padx=(GAP, 0))
-        self.body.columnconfigure(2, weight=1)
-
-        self.v_set.bind("<FocusIn>", self._clear_error)
-        self.v_set.bind("<FocusOut>", lambda _: self._write_entry("v_set", self.v_set))
-        self.v_set.bind("<Return>", lambda _: self._write_entry("v_set", self.v_set))
-        self.i_set.bind("<FocusIn>", self._clear_error)
-        self.i_set.bind("<FocusOut>", lambda _: self._write_entry("i_set", self.i_set))
-        self.i_set.bind("<Return>", lambda _: self._write_entry("i_set", self.i_set))
         root.protocol("WM_DELETE_WINDOW", self.close)
-
         self.thread = threading.Thread(target=self._run_worker, daemon=True)
         root.after(0, self.thread.start)
-        root.after(500, self._poll)
 
-    def _entry(self) -> tk.Entry:
+    def _entry(self, parent: tk.Widget, key: str) -> tk.Entry:
+        var = tk.StringVar()
+        self._vars.append(var)
         entry = tk.Entry(
-            self.body,
-            background="black",
-            foreground="white",
-            insertbackground="white",
+            parent,
+            textvariable=var,
+            background=BG,
+            foreground=FG,
+            insertbackground=FG,
             highlightthickness=0,
         )
+        var.trace_add("write", lambda *_: self._changed(key))
+        for event in ("<FocusOut>", "<Return>"):
+            entry.bind(event, lambda _: self._write_entry(key))
         # X11: Tk pastes the PRIMARY selection on a bare Insert. Keep it off,
         # but leave Shift+Insert (the real clipboard paste) working.
         entry.bind("<Insert>", lambda e: None if int(e.state) & 0x1 else "break")
         return entry
+
+    # --- worker thread ---------------------------------------------------
 
     def _run_worker(self) -> None:
         asyncio.set_event_loop(self.loop)
@@ -137,133 +170,138 @@ class App:
     async def _worker(self) -> None:
         try:
             async with Riden.connect(self.url) as rd:
-                self._emit("ready", None)
+                self._emit(self._show, await rd.read(*FIELDS))
                 while True:
                     op, payload = await self.requests.get()
                     if op == "stop":
+                        await rd.write(en=False)
                         return
                     if op == "read":
-                        self._emit("values", await rd.read(*payload))
-                    elif op == "write":
+                        self._emit(self._show, await rd.read(*payload))
+                        continue
+                    try:
                         await rd.write(payload)
+                    except ValueError as exc:
+                        log.warning("write rejected: %s", exc)
+                        self._emit(self._written, payload, INVALID)
+                    else:
+                        self._emit(self._written, payload, MATCH)
         except Exception as exc:  # noqa: BLE001 - re-raised in the main thread
             if not self.closing:
-                self._emit("fatal", exc)
+                self._emit(self._fatal, exc)
 
-    def _emit(self, kind: str, payload: Any) -> None:
+    def _emit(self, callback: Any, *args: Any) -> None:
+        """Run ``callback(*args)`` in the Tk thread."""
         if self.closing:
             return
         try:
-            self.root.after(0, self._handle, kind, payload)
+            self.root.after(0, callback, *args)
         except (RuntimeError, tk.TclError) as exc:
-            print(f"after failed: {exc}", file=sys.stderr)
+            log.warning("after failed: %s", exc)
 
-    def _send(self, op: str, payload: Any) -> None:
-        if not self.closing and not self.loop.is_closed():
+    def _send(self, op: str, payload: Any = None) -> None:
+        """Queue a request for the worker."""
+        if self.closing and op != "stop":
+            return
+        try:
             self.loop.call_soon_threadsafe(self.requests.put_nowait, (op, payload))
+        except RuntimeError:  # the loop is already closed
+            pass
 
-    def _poll(self) -> None:
-        if self.closing:
-            return
-        if self.ready and not self.pending:
-            self.pending = True
-            self._send("read", FIELDS)
-        self.root.after(500, self._poll)
+    # --- Tk thread -------------------------------------------------------
 
-    def _handle(self, kind: str, payload: Any) -> None:
-        if kind == "ready":
-            self.ready = True
+    def _fatal(self, exc: Exception) -> None:
+        self.error = exc
+        self.root.destroy()
+
+    def _show(self, values: dict[str, Any]) -> None:
+        self.limits["v_set"] = (values["v_scale"], values["v_max"], values["v_tolerance"])
+        self.limits["i_set"] = (values["i_scale"], values["i_max"], values["i_tolerance"])
+        for key, reading in self.readings.items():
+            scale = values[f"{key}_scale"]
+            reading.configure(text=self._number(values[key], scale))
+
+        en = bool(values["en"])
+        text = "ON" if en else "OFF"
+        if self.en_button.cget("text") != text:
+            self.en_button.configure(
+                text=text,
+                background=EN_ON if en else BG,
+                activebackground=EN_ON_ACTIVE if en else EN_OFF_ACTIVE,
+                state="normal",
+            )
+        mode = Mode(values["mode"])
+        self.readings["i"].configure(background=MODE_CC if en and mode is Mode.CC else BG)
+
+        for key, entry in self.entries.items():
+            self._sync_entry(key, entry, float(values[key]), self.limits[key][0])
+
+        if self.root.state() == "withdrawn":
             self.root.deiconify()
-            self.pending = True
-            self._send("read", INITIAL_FIELDS)
-        elif kind == "values" and isinstance(payload, dict):
-            self._show(payload)
-        elif kind == "fatal":
-            self.error = payload
-            self.root.destroy()
+        self.root.after(POLL_MS, self._send, "read", FIELDS)
 
-    def _show(self, values: dict[Any, Any]) -> None:
-        self.pending = False
-        for key, var in (("v", self.v), ("i", self.i), ("p", self.p)):
-            if key in values:
-                var.set(self._number(values[key]))
-        if "en" in values:
-            en = bool(values["en"])
-            if en != self.en:
-                self.en = en
-                self._set_en()
-        if "mode" in values:
-            self.mode = Mode(values["mode"])
-        if "mode" in values or "en" in values:
-            self._paint_mode()
-        if "v_set" in values:
-            self._set_entry(self.v_set, float(values["v_set"]))
-        if "i_set" in values:
-            self._set_entry(self.i_set, float(values["i_set"]))
+    def _written(self, payload: dict[str, Any], color: str) -> None:
+        for key, entry in self.entries.items():
+            if key in payload:
+                self.awaiting.discard(key)
+                if key not in self.dirty:
+                    entry.configure(background=color)
 
-    def _number(self, value: Any) -> str:
-        text = f"{float(value):9.4f}"
-        return text.replace(" ", "!") if self.dseg else text
+    def _number(self, value: Any, scale: int) -> str:
+        """Lay a reading out in a fixed 4+4 cell field around the dot."""
+        whole, _, frac = _fixed(value, scale).partition(".")
+        pad = "!" if self.dseg else " "
+        return f"{whole.rjust(4, pad)}.{frac.ljust(4, pad)}"
 
-    def _set_en(self) -> None:
-        on = bool(self.en)
-        self.en_button.configure(
-            text=f"{'ON' if on else 'OFF'}",
-            background=EN_ON if on else "black",
-            activebackground=EN_ON_ACTIVE if on else EN_OFF_ACTIVE,
-            state="normal",
-        )
+    def _changed(self, key: str) -> None:
+        self.dirty.add(key)
+        self.entries[key].configure(background=BG)
 
-    def _paint_mode(self) -> None:
-        label = self.value_labels["I"]
-        on_cc = self.en is True and self.mode is Mode.CC
-        background = MODE_CC if on_cc else label.master.cget("background")
-        if label.cget("background") != background:
-            label.configure(background=background)
-
-    def _set_entry(self, entry: tk.Entry, value: float) -> None:
-        if entry in self.invalid or entry is self.root.focus_get():
+    def _sync_entry(self, key: str, entry: tk.Entry, value: float, scale: int) -> None:
+        if key in self.awaiting or key in self.dirty:
             return
-        entry.delete(0, tk.END)
-        entry.insert(0, f"{value:.4f}")
+        text = _fixed(value, scale)
+        if not entry.get():
+            entry.insert(0, text)
+            self.dirty.discard(key)  # undo _changed(): this is not a user edit
+            match = True
+        else:
+            try:
+                match = _fixed(float(entry.get()), scale) == text
+            except ValueError:
+                match = False
+        entry.configure(background=MATCH if match else INVALID)
 
-    def _clear_error(self, event: tk.Event) -> None:
-        self.invalid.discard(event.widget)
-        event.widget["background"] = "black"
-
-    def _write_entry(self, key: str, entry: tk.Entry) -> None:
+    def _write_entry(self, key: str) -> None:
+        entry = self.entries[key]
         try:
             value = float(entry.get())
         except ValueError:
-            self.invalid.add(entry)
-            entry["background"] = "#7a1f1f"
+            entry.configure(background=INVALID)
             return
-        self.invalid.discard(entry)
-        entry["background"] = "black"
+        if not math.isfinite(value):
+            entry.configure(background=INVALID)
+            return
+        if key in self.limits:
+            scale, maximum, tolerance = self.limits[key]
+            value = _quantize(value, scale, maximum, tolerance)
+            text = _fixed(value, scale)
+            if entry.get() != text:
+                entry.delete(0, tk.END)
+                entry.insert(0, text)
+        self.dirty.discard(key)
+        self.awaiting.add(key)
         self._send("write", {key: value})
 
     def toggle_en(self) -> None:
-        if self.en is not None:
-            self._send("write", {"en": not self.en})
+        self._send("write", {"en": self.en_button.cget("text") != "ON"})
 
     def close(self) -> None:
         if self.closing:
             return
         self.closing = True
-        if self.thread.is_alive() and not self.loop.is_closed():
-            try:
-                self.loop.call_soon_threadsafe(self.requests.put_nowait, ("stop", None))
-            except RuntimeError:
-                pass
+        self._send("stop")
         self.root.destroy()
-
-
-def wait_close(app: App) -> None:
-    while app.thread.is_alive():
-        try:
-            app.thread.join()
-        except KeyboardInterrupt:
-            pass
 
 
 def main() -> None:
@@ -280,7 +318,11 @@ def main() -> None:
     except KeyboardInterrupt:
         app.close()
     finally:
-        wait_close(app)
+        while app.thread.is_alive():
+            try:
+                app.thread.join()
+            except KeyboardInterrupt:
+                pass
     if app.error is not None:
         raise app.error
 

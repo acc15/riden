@@ -270,6 +270,14 @@ def test_rd6012p_ranges_are_real_flags() -> None:
         assert register.is_writable
 
 
+def test_range_switchable_metadata() -> None:
+    field = Field.I_RANGE_SWITCHABLE
+    assert RD6012P[field].size == 0
+    assert reader(RD6012P, field)((), {}) is True
+    assert reader(BASE, field)((), {}) is False
+    assert reader(RD6012, field)((), {}) is False
+
+
 # Model metadata
 
 

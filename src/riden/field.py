@@ -39,6 +39,7 @@ class Field(StrEnum):
     I_SCALE = auto()
     I_TOLERANCE = auto()
     OCP_TOLERANCE = auto()
+    I_RANGE_SWITCHABLE = auto()
     P_MAX = auto()
     P_SCALE = auto()
 
