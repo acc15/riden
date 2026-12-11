@@ -525,7 +525,7 @@ dev = [
 requires-dist = [
     { name = "bleak", specifier = ">=3.1.0" },
     { name = "tenacity", specifier = ">=9" },
-    { name = "tmodbus", extras = ["async-serial"], specifier = ">=1.1,<2" },
+    { name = "tmodbus", extras = ["async-serial"], specifier = ">=1.1" },
 ]
 
 [package.metadata.requires-dev]
