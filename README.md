@@ -288,7 +288,7 @@ python3 scripts/provision.py 'SSID' 'password' '<hub_ip>' --adapter_ip <wifi-ip>
 ```
 
 `--adapter_ip` is the local Wi-Fi adapter address on the provisioning machine;
-`<hub_ip>` is advertised to the supply as its Server IP. On macOS, connect to
+`<hub_ip>` is advertised to the supply as its Server IP. Connect to
 a 2.4 GHz network and allow Local Network access for the terminal.
 
 Once the supply is connected (the hub log shows `device <ip> -> unit 1`),
