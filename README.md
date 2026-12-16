@@ -279,8 +279,7 @@ For the power supply:
 - menu: `Communication Interface = WiFi`, `Address = <unit ID>`;
 - the module must be provisioned with the **hub's IP**, not the phone's.
 
-A two-phase ESP-Touch provisioning script is included in
-`scripts/provision.py` (adapted from
+The repository includes `scripts/provision.py` (adapted from
 [pgreenland/RidenRD60xxMQTT](https://github.com/pgreenland/RidenRD60xxMQTT/blob/main/provisioning/provision.py),
 GPL-3.0):
 
@@ -299,7 +298,7 @@ connect through the hub:
 async with Riden.connect(
     "tcp://<hub_ip>:<hub_port>", address=<psu_address>
 ) as rd:
-    print(await rd.status())
+    print(await rd.read("v", "i", "p", "en"))
 ```
 
 For the example above:
