@@ -521,9 +521,9 @@ Riden.connection_loader = None
 
 ## Fields
 
-The source of truth for field names is [`src/riden/field.py`](src/riden/field.py);
+The source of truth for field names is [`src/riden/field.py`](https://github.com/acc15/riden/blob/master/src/riden/field.py);
 model-specific register maps and scaling live in
-[`src/riden/spec.py`](src/riden/spec.py).
+[`src/riden/spec.py`](https://github.com/acc15/riden/blob/master/src/riden/spec.py).
 
 Field names are case-insensitive on input, so `"V"`, `"v"`, `"M1_V"` and
 `"m1_v"` all refer to the same field.  Results are keyed by the canonical
@@ -558,8 +558,8 @@ lowercase name (`"v"`, `"m1_v"`), not by the spelling that was passed in.
 
 The `Field` enum also contains calibration fields (`CAL_*`) and other
 low-level/service fields. Treat the enum in
-[`src/riden/field.py`](src/riden/field.py) and the register map in
-[`src/riden/spec.py`](src/riden/spec.py) as the authoritative reference.
+[`src/riden/field.py`](https://github.com/acc15/riden/blob/master/src/riden/field.py) and the register map in
+[`src/riden/spec.py`](https://github.com/acc15/riden/blob/master/src/riden/spec.py) as the authoritative reference.
 
 ### Model metadata
 
