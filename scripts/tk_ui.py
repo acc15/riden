@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Minimal Tk UI for a Riden power supply.
 
-Run with a serial path or a Bluetooth URL::
+Run with a named connection profile, serial URL or Bluetooth URL::
 
+    uv run scripts/tk_ui.py
+    uv run scripts/tk_ui.py rd6012pw
     uv run scripts/tk_ui.py bt://E1:F9:C6:24:71:C8
 """
 
@@ -36,6 +38,8 @@ FIELDS = (
     Field.V_TOLERANCE,
     Field.I_MAX,
     Field.I_TOLERANCE,
+    Field.I_RANGE,
+    Field.I_RANGE_SWITCHABLE,
 )
 POLL_MS = 500
 
@@ -96,6 +100,7 @@ class App:
         self.dirty: set[str] = set()  # setpoints edited but not written yet
         self.awaiting: set[str] = set()  # setpoints written, no reply yet
         self.limits: dict[str, tuple[int, float, float]] = {}  # scale, max, tolerance
+        self.i_range_switchable = False
 
         root.configure(background=BG)
         root.columnconfigure(0, weight=1)
@@ -105,7 +110,27 @@ class App:
         body.columnconfigure(2, weight=1)
 
         self._vars: list[tk.StringVar] = []  # Tk variables die with their Python object
-        self.entries = {key: self._entry(body, key) for key in ("v_set", "i_set")}
+        self.i_control = tk.Frame(body, background=BG)
+        self.i_control.columnconfigure(0, weight=1)
+        self.entries = {
+            "v_set": self._entry(body, "v_set"),
+            "i_set": self._entry(self.i_control, "i_set"),
+        }
+        self.i_range_var = tk.BooleanVar(value=False)
+        self.i_range_check = tk.Checkbutton(
+            self.i_control,
+            text="12 A",
+            variable=self.i_range_var,
+            command=self.toggle_range,
+            background=BG,
+            foreground=FG,
+            activebackground=BG,
+            activeforeground=FG,
+            selectcolor=EN_OFF_ACTIVE,
+        )
+        self.entries["i_set"].grid(row=0, column=0, sticky="we")
+        self.i_range_check.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.i_range_check.grid_remove()
         self.en_button = tk.Button(
             body,
             text="?",
@@ -118,7 +143,7 @@ class App:
         )
 
         self.readings: dict[str, tk.Label] = {}
-        controls = (self.entries["v_set"], self.entries["i_set"], self.en_button)
+        controls = (self.entries["v_set"], self.i_control, self.en_button)
         for row, (key, control) in enumerate(zip(("v", "i", "p"), controls)):
             pady = (0, GAP) if row < 2 else 0
             tk.Label(body, text=key.upper(), background=BG, foreground=FG).grid(
@@ -233,6 +258,16 @@ class App:
         mode = Mode(values["mode"])
         self.readings["i"].configure(background=MODE_CC if en and mode is Mode.CC else BG)
 
+        switchable = bool(values["i_range_switchable"])
+        if switchable != self.i_range_switchable:
+            self.i_range_switchable = switchable
+            if switchable:
+                self.i_range_check.grid()
+            else:
+                self.i_range_check.grid_remove()
+        if "i_range" not in self.awaiting:
+            self.i_range_var.set(bool(values["i_range"]))
+
         for key, entry in self.entries.items():
             self._sync_entry(key, entry, float(values[key]), self.limits[key][0])
 
@@ -246,6 +281,8 @@ class App:
                 self.awaiting.discard(key)
                 if key not in self.dirty:
                     entry.configure(background=color)
+        if "i_range" in payload:
+            self.awaiting.discard("i_range")
 
     def _number(self, value: Any, scale: int) -> str:
         """Lay a reading out in a fixed 4+4 cell field around the dot."""
@@ -293,6 +330,12 @@ class App:
         self.awaiting.add(key)
         self._send("write", {key: value})
 
+    def toggle_range(self) -> None:
+        if not self.i_range_switchable:
+            return
+        self.awaiting.add("i_range")
+        self._send("write", {"i_range": bool(self.i_range_var.get())})
+
     def toggle_en(self) -> None:
         self._send("write", {"en": self.en_button.cget("text") != "ON"})
 
@@ -310,7 +353,7 @@ def main() -> None:
     for name in ("TkDefaultFont", "TkTextFont"):
         font = tkfont.nametofont(name)
         font.configure(size=round(float(font.cget("size")) * SCALE))
-    root.title("Riden")
+    root.title(f"Riden — {url}")
     root.withdraw()
     app = App(root, url)
     try:

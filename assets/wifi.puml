@@ -1,0 +1,20 @@
+@startuml
+left to right direction
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam defaultFontName Sans
+skinparam rectangle {
+  BackgroundColor #F7F9FC
+  BorderColor #4A6FA5
+  FontColor #1F2937
+}
+skinparam arrowColor #4A6FA5
+skinparam arrowFontSize 12
+
+rectangle "Riden PSU\nWiFi module" as psu
+rectangle "modbushub\nLAN host\n:8080 devices\n:5020 clients" as hub
+rectangle "riden\nPython client" as riden
+
+psu <--> hub : raw Modbus RTU frames\nPSU connects as TCP client to :8080
+hub <--> riden : Modbus RTU over TCP\nriden connects to :5020\nunit ID selects PSU
+@enduml

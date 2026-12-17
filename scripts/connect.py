@@ -6,7 +6,7 @@ from riden import Riden
 
 
 async def main() -> None:
-    async with Riden.connect(config.DEFAULT_URL, config.DEFAULT_ADDRESS) as rd:
+    async with Riden.connect(config.DEFAULT_URL) as rd:
         state = rd.state
         print("connected", state.id, state.sn, state.fw)
 

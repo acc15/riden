@@ -1,16 +1,19 @@
 """Tests for the async Riden client on top of a fake tmodbus client."""
 
 import asyncio
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from bleak.backends.device import BLEDevice
+from tenacity import AsyncRetrying, stop_after_attempt
 from tmodbus import AsyncModbusClient
 
 from riden.ble import BleTransport
+from riden.config import ConnectionMapping, Connections, toml_loader
 from riden.field import Field, PresetField, PresetParam
 from riden.model import Model
-from riden.riden import ModbusClient, Riden
+from riden.riden import Riden
 from tests.conftest import FakeClient, Op, Tx
 
 
@@ -734,7 +737,7 @@ async def test_reopen_after_close() -> None:
 
 
 def test_connect_returns_a_prebuilt_client() -> None:
-    fake = cast(ModbusClient, object())
+    fake = FakeClient()
     assert Riden.connect(fake)._client is fake
 
 
@@ -744,8 +747,175 @@ def test_connect_builds_ble_without_io() -> None:
 
 
 def test_connect_builds_serial_without_io() -> None:
-    client = Riden.connect("/dev/ttyUSB0", baudrate=9600, timeout=0.5)._client
+    client = Riden.connect("port:/dev/ttyUSB0", baudrate=9600, timeout=0.5)._client
     assert isinstance(client, AsyncModbusClient)
+
+
+def test_connect_resolves_named_profile() -> None:
+    profile: ConnectionMapping = {
+        "url": "port:/dev/ttyUSB0",
+        "address": 5,
+        "baudrate": 9600,
+        "timeout": 0.5,
+        "connect_timeout": 3.0,
+        "delay": 0.1,
+        "auto_reconnect": False,
+    }
+    client = Riden.connect("bench", connection_loader=lambda: {"bench": profile})._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 5
+    smart = cast(Any, client.transport)
+    assert smart.wait_between_requests == 0.1
+    base = smart.base_transport
+    assert base.port == "/dev/ttyUSB0"
+    assert base.timeout == 0.5
+    assert base.serialx_options["baudrate"] == 9600
+    assert base.serialx_options["connect_timeout"] == 3.0
+
+
+def test_connect_explicit_arguments_override_profile() -> None:
+    profile: ConnectionMapping = {
+        "url": "port:/dev/ttyUSB0",
+        "address": 5,
+        "baudrate": 9600,
+        "timeout": 1.0,
+        "connect_timeout": 3.0,
+        "delay": 0.1,
+    }
+    client = Riden.connect(
+        "bench",
+        address=2,
+        baudrate=115200,
+        timeout=0.25,
+        connect_timeout=5.0,
+        delay=0.0,
+        auto_reconnect=False,
+        connection_loader=lambda: {"bench": profile},
+    )._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 2
+    transport = cast(Any, client.transport)
+    base = transport.base_transport
+    assert base.port == "/dev/ttyUSB0"
+    assert base.timeout == 0.25
+    assert base.serialx_options["baudrate"] == 115200
+    assert base.serialx_options["connect_timeout"] == 5.0
+
+
+def test_connect_named_profile_bluetooth() -> None:
+    profile: ConnectionMapping = {"url": "bt://AA:BB:CC:DD:EE:FF", "address": 3}
+    client = Riden.connect("headset", connection_loader=lambda: {"headset": profile})._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 3
+    transport = cast(Any, client.transport)
+    base = transport.base_transport
+    assert isinstance(base, BleTransport)
+
+
+def test_connect_global_loader_and_call_site_override() -> None:
+    old = Riden.connection_loader
+    global_profile: ConnectionMapping = {"url": "port:/dev/ttyUSB0", "address": 4}
+    override_profile: ConnectionMapping = {"url": "port:/dev/ttyUSB0", "address": 6}
+
+    def global_loader() -> Connections:
+        return {"bench": global_profile}
+
+    try:
+        Riden.connection_loader = global_loader
+        assert Riden.connection_loader is global_loader
+
+        client = Riden.connect("bench")._client
+        assert isinstance(client, AsyncModbusClient)
+        assert client.unit_id == 4
+
+        client = Riden.connect(
+            "bench",
+            connection_loader=lambda: {"bench": override_profile},
+        )._client
+        assert isinstance(client, AsyncModbusClient)
+        assert client.unit_id == 6
+
+        with pytest.raises(ValueError, match="named connections are disabled"):
+            Riden.connect("bench", connection_loader=None)
+    finally:
+        Riden.connection_loader = old
+
+
+def test_connect_explicit_transports_skip_loader() -> None:
+    def fail_loader() -> Connections:
+        raise AssertionError("connection loader must not be called")
+
+    for url in (
+        "port:/dev/ttyUSB0",
+        "bt://AA:BB:CC:DD:EE:FF",
+        "tcp://127.0.0.1:5020",
+    ):
+        client = Riden.connect(url, connection_loader=fail_loader)._client
+        assert isinstance(client, AsyncModbusClient)
+
+
+def test_connect_unknown_profile_errors() -> None:
+    with pytest.raises(ValueError, match="unknown connection 'missing'"):
+        Riden.connect("missing", connection_loader=dict)
+
+    with pytest.raises(ValueError, match="named connections are disabled"):
+        Riden.connect("missing", connection_loader=None)
+
+
+def test_connect_rejects_profile_with_bare_url() -> None:
+    profile: ConnectionMapping = {"url": "/dev/ttyUSB0"}
+    with pytest.raises(ValueError, match="must include a transport scheme"):
+        Riden.connect("bench", connection_loader=lambda: {"bench": profile})
+
+
+def test_connect_response_retry_from_profile_and_override() -> None:
+    profile: ConnectionMapping = {"url": "port:/dev/ttyUSB0", "response_retry": None}
+    client = Riden.connect("bench", connection_loader=lambda: {"bench": profile})._client
+    assert isinstance(client, AsyncModbusClient)
+
+    custom = AsyncRetrying(stop=stop_after_attempt(1))
+    client = Riden.connect(
+        "bench",
+        response_retry=custom,
+        connection_loader=lambda: {"bench": profile},
+    )._client
+    assert isinstance(client, AsyncModbusClient)
+
+
+def test_connect_toml_loader_is_cached_between_calls(tmp_path: Path) -> None:
+    path = tmp_path / "connections.toml"
+    path.write_text(
+        '[bench]\nurl = "port:/dev/ttyUSB0"\naddress = 5\n',
+        encoding="utf-8",
+    )
+    loader = toml_loader(path)
+
+    client = Riden.connect("bench", connection_loader=loader)._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 5
+
+    path.write_text(
+        '[bench]\nurl = "port:/dev/ttyUSB0"\naddress = 9\n',
+        encoding="utf-8",
+    )
+    client = Riden.connect("bench", connection_loader=loader)._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 5
+
+
+def test_connect_named_profile_extends_from_toml(tmp_path: Path) -> None:
+    path = tmp_path / "connections.toml"
+    path.write_text(
+        '[hub]\nurl = "port:/dev/ttyUSB0"\nbaudrate = 9600\n'
+        '[bench]\nextends = "hub"\naddress = 5\n',
+        encoding="utf-8",
+    )
+    client = Riden.connect("bench", connection_loader=toml_loader(path))._client
+    assert isinstance(client, AsyncModbusClient)
+    assert client.unit_id == 5
+    base = cast(Any, client.transport).base_transport
+    assert base.port == "/dev/ttyUSB0"
+    assert base.serialx_options["baudrate"] == 9600
 
 
 def test_connect_accepts_a_bledevice() -> None:

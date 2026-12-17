@@ -21,7 +21,7 @@ import asyncio
 from riden import Riden
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument("port", type=str, help="bt://ADDRESS or a serial device")
+p.add_argument("port", type=str, help="bt://ADDRESS or port:/dev/ttyUSB0, port:COM0 - a serial device ")
 p.add_argument("--cycles", type=int, default=20, help="value reads with output ON")
 p.add_argument("--interval", type=float, default=0.5)
 p.add_argument("--voltage", type=float, default=5.0)

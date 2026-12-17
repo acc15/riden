@@ -4,47 +4,25 @@ from collections.abc import Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Protocol, Self, override
+from typing import Any, ClassVar, Self, override
 
-import tmodbus
-from bleak.backends.device import BLEDevice
-from tenacity import (
-    AsyncRetrying,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_fixed,
-)
-from tmodbus import AsyncModbusClient
-from tmodbus.transport import AsyncBaseTransport
-from tmodbus.transport.async_smart import AsyncSmartTransport
+from tenacity import AsyncRetrying
 
-from .ble import BleTransport
+from .config import ConnectionsLoader, default_loader
 from .field import Field, FieldAny, FieldLike, FieldMapping, flatten_fields, merge_fields
 from .layout import Layout
 from .model import Model
+from .params import ConnectionParams
 from .register import Registers
+from .transport import make_modbus_transport
+from .types import ClientSource, ModbusClient
 
 
-class ModbusClient(Protocol):
-    """Minimal tmodbus client surface used by Riden."""
-    async def connect(self) -> None: ...
-    async def disconnect(self) -> None: ...
-    async def read_holding_registers(self, start_address: int, quantity: int) -> list[int]: ...
-    async def write_multiple_registers(self, start_address: int, values: list[int]) -> int: ...
+class _Unset:
+    __slots__ = ()
 
 
-DEFAULT_BAUDRATE = 115200
-DEFAULT_TIMEOUT = 1
-DEFAULT_CONNECT_TIMEOUT = 10.0
-DEFAULT_DELAY = 0.02
-DEFAULT_RESPONSE_RETRY = AsyncRetrying(
-    retry=retry_if_exception_type(TimeoutError),
-    stop=stop_after_attempt(3),
-    wait=wait_fixed(0.2),
-)
-BT_PREFIX = "bt://"
-
-type ClientSource = str | ModbusClient | AsyncBaseTransport | BLEDevice
+_UNSET = _Unset()
 
 
 class Riden:
@@ -61,6 +39,8 @@ class Riden:
 
     A custom tmodbus client can be passed directly.
     """
+
+    connection_loader: ClassVar[ConnectionsLoader | None] = default_loader
 
     @dataclass(frozen=True, slots=True)
     class State:
@@ -113,18 +93,19 @@ class Riden:
     @classmethod
     def connect(
         cls,
-        port: ClientSource,
-        address: int = 1,
+        url: ClientSource,
+        address: int | None = None,
         *,
-        baudrate: int = DEFAULT_BAUDRATE,
-        timeout: float = DEFAULT_TIMEOUT,
-        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
-        delay: float = DEFAULT_DELAY,
-        auto_reconnect: bool = True,
-        response_retry: AsyncRetrying | None = DEFAULT_RESPONSE_RETRY,
+        baudrate: int | None = None,
+        timeout: float | None = None,
+        connect_timeout: float | None = None,
+        delay: float | None = None,
+        auto_reconnect: bool | None = None,
+        response_retry: AsyncRetrying | None | _Unset = _UNSET,
         deps: FieldMapping = MappingProxyType({}),
+        connection_loader: ConnectionsLoader | None | _Unset = _UNSET,
     ) -> Self:
-        """Return a client for a serial port or a Bluetooth LE URL.
+        """Return a client for a transport, serial port or named connection.
 
         Construction does no I/O; the returned client is opened by
         ``async with`` or ``await open()``.  ``timeout`` is the Modbus
@@ -134,54 +115,40 @@ class Riden:
         ``deps`` applies default dependencies to every read and write for the
         whole session; explicit ``deps=`` arguments override them.
 
-        ``bt://`` URLs pass everything after the scheme to bleak as the BLE
-        address; ``connect_timeout`` is a regular argument::
+        A serial port must use the ``port:`` prefix, for example
+        ``port:/dev/ttyUSB0`` or ``port:COM3``.  ``bt://`` URLs pass everything
+        after the scheme to bleak as the BLE address; ``connect_timeout`` is a
+        regular argument::
 
             Riden.connect("bt://E1:F9:C6:24:71:C8", connect_timeout=5)
 
-        A plain path or a serialx URL creates an async RTU client; ``baudrate``
-        applies only to that serial transport.  A ``BLEDevice`` from one shared
-        scan is wrapped directly; a prebuilt ``BleTransport`` is accepted when
-        its UUIDs or settings need to be customised.
+        Other URLs such as ``tcp://host:5020`` create an async RTU client;
+        ``baudrate`` applies only to serial transports.  A bare name such as
+        ``rd6012pw`` is resolved through named connection profiles loaded from
+        ``connections.toml``.  ``connection_loader`` overrides the loader for
+        this call; ``None`` disables named connections for this call.  Explicit
+        keyword arguments override values from the profile.
+
+        A ``BLEDevice`` from one shared scan is wrapped directly; a prebuilt
+        ``BleTransport`` is accepted when its UUIDs or settings need to be
+        customised.
         """
-        # Return a configured client; construction performs no I/O.  A path
-        # or a ``serialx`` URL creates an async RTU client.  A ``bt://`` URL
-        # creates a BLE transport wrapped in tmodbus's smart transport for
-        # pacing and reconnect.  An already constructed client is returned
-        # unchanged, which keeps tests and custom transports easy.
-        if isinstance(port, str):
-            port = port.strip()
-            if port.lower().startswith(BT_PREFIX):
-                target = port[len(BT_PREFIX):].strip()
-                if not target:
-                    raise ValueError(f"no Bluetooth address in URL: {port!r}")
-                port = target
-            else:
-                port = tmodbus.AsyncRtuTransport(
-                    port,
-                    timeout=timeout,
-                    baudrate=baudrate,
-                    connect_timeout=connect_timeout,
-                )
+        loader = cls.connection_loader if isinstance(connection_loader, _Unset) else connection_loader
+        raw_params: dict[str, object] = {
+            "address": address,
+            "baudrate": baudrate,
+            "timeout": timeout,
+            "connect_timeout": connect_timeout,
+            "delay": delay,
+            "auto_reconnect": auto_reconnect,
+        }
+        overrides = {key: value for key, value in raw_params.items() if value is not None}
+        if not isinstance(response_retry, _Unset):
+            overrides["response_retry"] = response_retry
 
-        if isinstance(port, (str, BLEDevice)):
-            port = BleTransport(
-                port,
-                timeout=timeout,
-                connect_timeout=connect_timeout,
-            )
-
-        if isinstance(port, AsyncBaseTransport):
-            if response_retry is not None or delay > 0 or auto_reconnect:
-                port = AsyncSmartTransport(
-                    port,
-                    wait_between_requests=delay,
-                    auto_reconnect=auto_reconnect,
-                    response_retry_strategy=response_retry,
-                )
-            port = AsyncModbusClient(port, unit_id=address)
-
-        return cls(port, deps=deps)
+        params = ConnectionParams.resolve(url, overrides, connection_loader=loader)
+        client = make_modbus_transport(params)
+        return cls(client, deps=deps)
 
     async def open(self) -> Self:
         if self._state is not None:

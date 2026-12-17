@@ -11,6 +11,7 @@ TCP hub for WiFi modules.
 ## Features
 
 - asyncio API: `async with Riden.connect(...) as rd: ...`;
+- named connection profiles from TOML with inheritance via `extends`;
 - Bluetooth LE via `bt://` URLs on Linux, macOS and Windows (`bleak`);
 - WiFi through the separate `modbushub` TCP hub (`tcp://` URLs);
 - Modbus RTU through `tmodbus`, including CRC/framing, timeouts and automatic
@@ -81,20 +82,21 @@ The address above is the BLE address, not the Classic SPP MAC. All Riden
 modules advertise under the same name (`RK6006`), so the URL takes an address;
 a device name cannot tell several supplies apart.
 
-For USB serial, pass the device path:
+For USB serial, prefix the device path with `port:`:
 
 ```python
-async with Riden.connect("/dev/ttyUSB0") as rd:
+async with Riden.connect("port:/dev/ttyUSB0") as rd:
     ...
 ```
 
-The USB port is opened at 115200 baud, the factory setting. If the baud rate
-was changed in the device menu (9600, 19200, 38400, 57600), pass it
-explicitly. `timeout` is the Modbus response timeout in seconds (default
-`1.0`), and `delay` is the pause between transactions (default `0.02`):
+Use `port:COM3` on Windows. The USB port is opened at 115200 baud, the
+factory setting. If the baud rate was changed in the device menu (9600, 19200,
+38400, 57600), pass it explicitly. `timeout` is the Modbus response timeout in
+seconds (default `1.0`), and `delay` is the pause between transactions (default
+`0.02`):
 
 ```python
-async with Riden.connect("/dev/ttyUSB0", baudrate=9600, timeout=0.5) as rd:
+async with Riden.connect("port:/dev/ttyUSB0", baudrate=9600, timeout=0.5) as rd:
     ...
 ```
 
@@ -110,11 +112,7 @@ again. `close()` is idempotent.
 
 USB works only when the USB interface is selected in the device menu.
 
-Field names are case-insensitive on input, so `"V"`, `"v"`, `"M1_V"` and
-`"m1_v"` all refer to the same field.  Results are keyed by the canonical
-lowercase name (`"v"`, `"m1_v"`), not by the spelling that was passed in.
-
-## Several supplies in one loop
+### Several supplies in one loop
 
 All clients share the caller's asyncio loop; no threads are involved:
 
@@ -179,7 +177,7 @@ asyncio.run(main())
 `BleTransport` is still exported for custom UUIDs or timeouts; `Riden.connect`
 accepts a prebuilt transport as well.
 
-## Example: voltage sweep + status
+### Example: voltage sweep + status
 
 ```python
 import asyncio
@@ -203,16 +201,79 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+### Tk UI
+
+The repository ships a small Tkinter demo in `scripts/tk_ui.py`: live readings,
+setpoints applied with Enter, an output toggle and a `12 A` current-range
+checkbox on switchable models, polled every 500 ms. The window title comes
+from the connection URL or profile name. It is not part of the installed
+package; run it from a source checkout:
+
+![Controlling multiple PSUs with tk_ui.py](https://raw.githubusercontent.com/acc15/riden/master/assets/tk_ui_demo.png)
+
+```sh
+uv run scripts/tk_ui.py
+```
+
+Without an argument the script uses `DEFAULT_URL` from `scripts/config.py`
+(`"default"`), so it connects to the `[default]` connection profile. Pass a
+profile name or a `bt://` / `port:` URL to override it:
+
+```sh
+uv run scripts/tk_ui.py rd6012pw
+uv run scripts/tk_ui.py "bt://E1:F9:C6:24:71:C8"
+```
+
+The seven-segment digits use the DSEG7 font when it is installed and plain
+monospace otherwise.
+
 ## Bluetooth LE
 
 The BLE transport uses `bleak` and works on Linux, macOS and Windows. The
 Riden module does not require pairing: power the supply on and connect. All
-modules advertise as `RK6006`, so use the BLE address, not the name. On the
-tested RK6006/RK6012 the BLE address is the Classic SPP MAC minus one; a BLE
-scan (`bluetoothctl`, `BleakScanner`) shows the exact address. On macOS the
-BLE address is a CoreBluetooth UUID rather than a MAC.
+modules advertise under the same name (`RK6006`), so use the BLE address, not
+the name. On the tested RK6006/RK6012 the BLE address is the Classic SPP MAC
+minus one; a scan (`bluetoothctl`, `BleakScanner`) shows the exact address. On
+macOS the BLE address is a CoreBluetooth UUID rather than a MAC.
 
-The `bt://` scheme is accepted. Everything after `://` is passed to bleak as the BLE address; there is no URL query parsing:
+### Finding the BLE address
+
+On Linux, use `bluetoothctl`:
+
+```sh
+bluetoothctl
+# inside the interactive prompt:
+scan on
+# look for a line like:
+# Device E1:F9:C6:24:71:C8 RK6006
+```
+
+On any OS supported by bleak, scan from the machine that will connect:
+
+```sh
+uv run python - <<'EOF'
+import asyncio
+from bleak import BleakScanner
+
+
+async def main() -> None:
+    found = await BleakScanner.discover(timeout=5, return_adv=True)
+    for address, (device, _adv) in found.items():
+        print(address, device.name)
+
+
+asyncio.run(main())
+EOF
+```
+
+All Riden BLE modules advertise as `RK6006`; if several are nearby, turn the
+others off or compare the address/signal. On Android, a BLE scanner app such
+as nRF Connect or BLE Scanner shows the advertised name and MAC address. On
+iPhone, scanner apps usually show a CoreBluetooth UUID instead of the MAC
+because iOS hides hardware addresses.
+
+The `bt://` scheme is accepted. Everything after `://` is passed to bleak as
+the BLE address; there is no URL query parsing:
 
 ```python
 async with Riden.connect(
@@ -228,32 +289,48 @@ No keepalive is needed: both tested Riden BLE modules keep an idle link for at
 least a minute. If a particular adapter drops an idle link, tmodbus's
 automatic reconnect opens it again on the next transaction.
 
-## WiFi (RD6012PW and other -W models)
+## WiFi
 
-The stock Riden WiFi module is a **TCP client**, not a server: it connects to a
+The stock WiFi module is a **TCP client**, not a server: it connects to a
 configured server on port `8080` and exchanges Modbus RTU frames over that
 socket. `riden` therefore does not connect to the power supply directly.
 Instead, run [`modbushub` 0.1.0](https://pypi.org/project/modbushub/0.1.0/)
 — a small TCP hub that accepts the module's connection, keeps it open, and
 exposes it as RTU over TCP:
 
+![Riden PSU connected through modbushub](https://raw.githubusercontent.com/acc15/riden/master/assets/wifi.svg)
+
+*PlantUML source: [`assets/wifi.puml`](https://github.com/acc15/riden/blob/master/assets/wifi.puml).*
+
+`modbushub` has two independent listeners:
+
 - device listener: `8080` (where the WiFi module connects);
-- client listener: `5020` by default;
+- client listener: `5020` by default (where `riden` connects);
 - mappings are `IP -> unit ID` in `modbushub.toml`.
 
-Install it:
+### 0. What you need
 
-```sh
-uv add modbushub==0.1.0
-```
+- A PSU with the stock WiFi module. Use **2.4 GHz WiFi only**, WPA2; disable
+  router AP isolation and WMM.
+- A machine for `modbushub` that stays reachable from the PSU. It can be a
+  Linux/Windows/macOS host or a small always-on device; `modbushub` requires
+  Python 3.14+ (or install it on another suitable machine).
+- A machine with a WiFi adapter connected to the same 2.4 GHz network for
+  provisioning. It can be the hub host if it has WiFi, another laptop/Mac, or
+  a machine with a USB WiFi dongle. The hub host itself does not need WiFi if
+  provisioning is done from another device.
 
-or:
+### 1. Install and start modbushub
+
+On the machine that will keep the connection:
 
 ```sh
 pip install modbushub==0.1.0
+# or, with uv:
+uv tool install modbushub==0.1.0
 ```
 
-Example `modbushub.toml`:
+Create `modbushub.toml`:
 
 ```toml
 [server]
@@ -266,33 +343,73 @@ client_port = 5020
 
 `192.168.1.51` is the supply's LAN address and `1` is the Modbus unit ID set
 in its menu. Keep device IPs stable (DHCP reservations): unknown IPs are
-logged and rejected. Run the hub on the machine that will hold the
+logged and rejected. Start the hub on the machine that will hold the
 connection:
 
 ```sh
 modbushub modbushub.toml
 ```
 
-For the power supply:
+### 2. Provision the WiFi module
 
-- 2.4 GHz WiFi only; WPA2; router AP isolation and WMM off;
-- menu: `Communication Interface = WiFi`, `Address = <unit ID>`;
-- the module must be provisioned with the **hub's IP**, not the phone's.
+Provisioning uses ESP-Touch and therefore needs a device with a WiFi adapter
+on the same 2.4 GHz network that can run Python: a laptop/Mac, a WiFi dongle,
+or in principle Android via Termux / iPhone via Pythonista or a-Shell (see
+the note below). It can be a different machine from the hub host.
 
-The repository includes `scripts/provision.py` (adapted from
-[pgreenland/RidenRD60xxMQTT](https://github.com/pgreenland/RidenRD60xxMQTT/blob/main/provisioning/provision.py),
-GPL-3.0):
+On the PSU:
+
+1. Enter the menu (`Shift+0`), open `Communication Interface`, select
+   `WiFi`, set `Address = <unit ID>`, and exit the menu.
+2. Power-cycle the PSU. When the `WiFi Config` screen appears, if a reset
+   button is offered for a previously saved network, press the left arrow and
+   then Enter to clear the old network configuration.
+3. Find the WiFi adapter address on the provisioning machine (`ip addr` /
+   `hostname -I` on Linux, `ipconfig getifaddr en0` on macOS, `ipconfig` on
+   Windows; in Termux `termux-wifi-connectioninfo` or `ip addr`).
+4. Run the included provisioning script:
 
 ```sh
-python3 scripts/provision.py 'SSID' 'password' '<hub_ip>' --adapter_ip <wifi-ip>
+python3 scripts/provision.py 'SSID' 'password' '<hub_ip>' --adapter_ip '<wifi_ip>'
 ```
 
-`--adapter_ip` is the local Wi-Fi adapter address on the provisioning machine;
-`<hub_ip>` is advertised to the supply as its Server IP. Connect to
-a 2.4 GHz network and allow Local Network access for the terminal.
+`<hub_ip>` is the hub host's LAN IP (advertised to the supply as its Server
+IP); `<wifi_ip>` is the local WiFi adapter address of the machine sending the
+ESP-Touch packets. It is not the hub IP unless that machine's WiFi adapter is
+the hub address.
 
-Once the supply is connected (the hub log shows `device <ip> -> unit 1`),
-connect through the hub:
+Follow the script prompts: press Enter when the supply shows the advertised
+server IP / `Connecting wifi`, then wait for `Connecting server` and press
+Enter again. The script is adapted from
+[pgreenland/RidenRD60xxMQTT](https://github.com/pgreenland/RidenRD60xxMQTT/blob/main/provisioning/provision.py)
+and is GPL-3.0. Allow Local Network access for the terminal on macOS.
+
+Android/iPhone note: `provision.py` uses only the Python standard library and
+UDP broadcast, so Android via Termux and iPhone via Pythonista/a-Shell can
+run it in principle if the app has Local Network permission and is on the
+same 2.4 GHz network. These phone paths are not the primary tested setup. The
+official Riden mobile app uses the same ESP-Touch mechanism but advertises
+the phone's IP, so it is not a substitute when the hub runs on another host.
+
+### 3. Watch the modbushub log
+
+With the hub running, the successful connection appears in its log:
+
+```text
+device 192.168.1.51 -> unit 1
+```
+
+If using the systemd user service, watch it with `journalctl --user -u modbushub -f`;
+otherwise check the terminal running `modbushub`.
+
+If no line appears: check that the PSU menu has `Communication Interface = WiFi`
+and the expected `Address`, that the provisioned Server IP is the hub host,
+that the hub was started before the PSU, and that the PSU and hub are on the
+same LAN. Some WiFi modules need another power cycle or re-provisioning.
+
+### 4. Connect through riden
+
+Once the supply is connected, connect through the hub:
 
 ```python
 async with Riden.connect(
@@ -301,10 +418,25 @@ async with Riden.connect(
     print(await rd.read("v", "i", "p", "en"))
 ```
 
-For the example above:
+For example, with the config above:
 
 ```python
 async with Riden.connect("tcp://192.168.1.24:5020", address=1) as rd:
+    ...
+```
+
+Or define a profile in `connections.toml` (see [Named connections](#named-connections)):
+
+```toml
+[rd6012pw]
+url = "tcp://192.168.1.24:5020"
+address = 1
+```
+
+and connect by name:
+
+```python
+async with Riden.connect("rd6012pw") as rd:
     ...
 ```
 
@@ -317,7 +449,119 @@ supply. It speaks **Modbus RTU over TCP**, not Modbus TCP (no MBAP).
 Start the hub before powering the supply. If the supply does not reconnect
 after a hub restart, power-cycle it.
 
-## Model metadata
+## Named connections
+
+A bare string names a connection profile loaded lazily from
+`$XDG_CONFIG_HOME/riden/connections.toml`, or
+`~/.config/riden/connections.toml` by default (on Windows:
+`%APPDATA%\riden\connections.toml`). The file is parsed once and cached; it is
+not touched for `bt://`, `tcp://` or `port:` URLs.
+
+```toml
+[modbushub]
+url = "tcp://192.168.1.250:5020"
+delay = 0.1
+
+[rd6012pw]
+extends = "modbushub"
+address = 1
+
+[rd6012pw2]
+extends = "modbushub"
+address = 2
+
+[default]
+extends = "rd6012pw"
+
+[bench-usb]
+url = "port:/dev/ttyUSB0"
+baudrate = 9600
+timeout = 0.5
+```
+
+`[default]` is a convention used by the repository scripts:
+`scripts/config.py` sets `DEFAULT_URL = "default"`, so
+`uv run scripts/tk_ui.py` connects to the PSU selected by `[default]` without
+extra arguments. Change `extends` on `[default]` to choose another default
+profile.
+
+Supported TOML fields are `url` (required), `address`, `baudrate`, `timeout`,
+`connect_timeout`, `delay` and `auto_reconnect`. Omitted fields use the same
+defaults as `Riden.connect`. A profile can inherit from another profile with
+`extends = "<name>"` and override any fields; the parent's `url` is inherited
+unless overridden. The profile's `url` must be a transport URL such as
+`port:/dev/ttyUSB0`, `bt://...`, `tcp://...` or another `scheme://` URL.
+A programmatic loader may additionally set `response_retry`
+(`AsyncRetrying | None`); TOML cannot express it.
+
+```python
+async with Riden.connect("rd6012pw") as rd:
+    ...
+
+# Explicit arguments override values from the profile:
+async with Riden.connect("rd6012pw", address=2) as rd:
+    ...
+```
+
+The loader can be overridden per call, or disabled with `None`:
+
+```python
+from riden.config import toml_loader
+
+Riden.connect("rd6012pw", connection_loader=toml_loader("~/other.toml"))
+Riden.connect("rd6012pw", connection_loader=None)
+```
+
+The process-wide default loader can be replaced or disabled too:
+
+```python
+Riden.connection_loader = toml_loader("~/other.toml")
+Riden.connection_loader = None
+```
+
+## Fields
+
+The source of truth for field names is [`src/riden/field.py`](src/riden/field.py);
+model-specific register maps and scaling live in
+[`src/riden/spec.py`](src/riden/spec.py).
+
+Field names are case-insensitive on input, so `"V"`, `"v"`, `"M1_V"` and
+`"m1_v"` all refer to the same field.  Results are keyed by the canonical
+lowercase name (`"v"`, `"m1_v"`), not by the spelling that was passed in.
+
+### Basic fields
+
+| Field | Meaning | Units / values | Access |
+|-------|---------|----------------|--------|
+| `ID` | Model code reported by the device | integer | read |
+| `SN` | Serial number | integer | read |
+| `FW` | Firmware version | float (e.g. `1.55`) | read |
+| `TEMP_C`, `TEMP_F` | Internal temperature | °C / °F | read |
+| `V_SET` | Output voltage setpoint | V | read/write |
+| `I_SET` | Output current setpoint | A | read/write |
+| `V` | Measured output voltage | V | read |
+| `I` | Measured output current | A | read |
+| `P` | Measured output power | W | read |
+| `V_IN` | Input voltage | V | read |
+| `LOCK` | Front-panel lock | bool | read/write |
+| `PROTECTION` | Protection state | `Protection.NONE` / `OVP` / `OCP` | read |
+| `MODE` | Output mode | `Mode.CV` / `Mode.CC` | read |
+| `EN` | Output enable | bool | read/write |
+| `PRESET` | Selected preset | integer index | read/write |
+| `I_RANGE` | Current range | `False`/`0` = 6 A, `True`/`1` = 12 A | read/write |
+| `BAT_EN` | Battery mode enabled | bool | read |
+| `BAT_V` | Battery voltage | V | read |
+| `EXT_TEMP_C`, `EXT_TEMP_F` | External temperature | °C / °F | read |
+| `AH`, `WH` | Battery charge / energy | Ah / Wh | read |
+| `YEAR` … `SECOND` | Device clock fields | integers | read/write |
+| `TAKE_OK`, `TAKE_OUT`, `BOOT_EN`, `VOLUME`, `LOGO`, `LANG`, `BACKLIGHT` | Device settings | see `field.py` | read/write |
+
+The `Field` enum also contains calibration fields (`CAL_*`) and other
+low-level/service fields. Treat the enum in
+[`src/riden/field.py`](src/riden/field.py) and the register map in
+[`src/riden/spec.py`](src/riden/spec.py) as the authoritative reference.
+
+### Model metadata
 
 Models expose their nominal limits, raw scales and write tolerances as
 ordinary read-only fields. They are virtual: reading them costs no I/O.
@@ -364,7 +608,7 @@ before any I/O. They can still be supplied in `deps` to override how another
 field is decoded or encoded; as with any `deps`, the caller is responsible for
 the values.
 
-## Preset fields
+### Presets
 
 Preset fields can be named as strings (`"m1_v"`, `"m1_i_range"`) or built
 from a preset number and a `PresetParam`:
@@ -406,7 +650,7 @@ await rd.write(Preset(1).params({PresetParam.V: 12.0}, i=1.0))
 preset. Later mappings override earlier ones, and keyword arguments override
 mappings, just like `Riden.write()`.
 
-## RD6012P / RD6012PW current range
+### RD6012P / RD6012PW current range
 
 These models have two current ranges, switched on the front panel: 6 A with
 0.1 mA resolution and 12 A with 1 mA resolution. The selected range is
@@ -590,20 +834,6 @@ never leaves the device partially updated. A link failure between the
 transactions still can: if the second write fails, the first one has
 already been applied.
 
-## Tk UI
-
-The repository ships a small Tkinter demo in `scripts/tk_ui.py`: live readings,
-setpoints applied with Enter and an output toggle, polled every 500 ms. It is
-not part of the installed package; run it from a source checkout:
-
-```sh
-uv run scripts/tk_ui.py "bt://E1:F9:C6:24:71:C8"
-```
-
-Pass a serial path or a `bt://` URL; without an argument the script uses
-`DEFAULT_URL` from `scripts/config.py`. The seven-segment digits use the DSEG7
-font when it is installed and plain monospace otherwise.
-
 ## Development
 
 ```sh
@@ -612,7 +842,16 @@ uv build          # sdist + wheel in dist/
 just check        # ty + ruff + pytest
 ```
 
-### Releasing
+Scripts in `scripts/` are run through `uv run`:
+
+```sh
+uv run scripts/v_sweep.py
+uv run scripts/link_test.py "bt://E1:F9:C6:24:71:C8"
+```
+
+`just --list` shows the remaining tasks.
+
+## Releasing
 
 Releases are prepared with `bump-my-version` (configured in `pyproject.toml`).
 It bumps the version, runs `just check`, updates `uv.lock`, builds the
@@ -637,15 +876,6 @@ must be clean: `bump-my-version` refuses to bump otherwise.
 `just publish-test` uploads the current `dist/` to TestPyPI without bumping or
 tagging. TestPyPI never accepts the same filename twice, even after the
 release is deleted, so a repeated test needs a new version.
-
-Scripts in `scripts/` are run through `uv run`:
-
-```sh
-uv run scripts/v_sweep.py
-uv run scripts/link_test.py "bt://E1:F9:C6:24:71:C8"
-```
-
-`just --list` shows the remaining tasks.
 
 ## License
 

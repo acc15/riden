@@ -5,7 +5,7 @@ Usage:
     stress.py [count] [delay] [--url bt://...]
 
 The default URL points at the known RK6006.  Any URL accepted by
-Riden.connect (bt://, /dev/ttyUSB0, serialx URLs) can be used.
+Riden.connect (bt://, port:/dev/ttyUSB0, serialx URLs) can be used.
 """
 import argparse
 import asyncio
