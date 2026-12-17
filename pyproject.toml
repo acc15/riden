@@ -1,6 +1,6 @@
 [project]
 name = "riden"
-version = "2.1.0"
+version = "3.0.0"
 description = "Asynchronous Python client for Riden RD60xx power supplies (USB serial, Bluetooth LE and WiFi)"
 readme = "README.md"
 authors = [
