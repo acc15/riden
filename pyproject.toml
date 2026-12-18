@@ -21,6 +21,7 @@ keywords = [
     "modbus",
     "bluetooth",
     "serial",
+    "wifi",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
