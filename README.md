@@ -209,8 +209,6 @@ checkbox on switchable models, polled every 500 ms. The window title comes
 from the connection URL or profile name. It is not part of the installed
 package; run it from a source checkout:
 
-![Controlling multiple PSUs with tk_ui.py](https://raw.githubusercontent.com/acc15/riden/master/assets/tk_ui_demo.png)
-
 ```sh
 uv run scripts/tk_ui.py
 ```
@@ -226,6 +224,12 @@ uv run scripts/tk_ui.py "bt://E1:F9:C6:24:71:C8"
 
 The seven-segment digits use the DSEG7 font when it is installed and plain
 monospace otherwise.
+
+Example — controlling multiple PSUs with `scripts/tk_ui.py`:
+
+![Riden rk6012](https://raw.githubusercontent.com/acc15/riden/master/assets/tk_ui_rk6012.png)
+
+![Riden rd6012pw](https://raw.githubusercontent.com/acc15/riden/master/assets/tk_ui_rd6012pw.png)
 
 ## Bluetooth LE
 
@@ -276,9 +280,7 @@ The `bt://` scheme is accepted. Everything after `://` is passed to bleak as
 the BLE address; there is no URL query parsing:
 
 ```python
-async with Riden.connect(
-    "bt://E1:F9:C6:24:71:C8", connect_timeout=5
-) as rd:
+async with Riden.connect("bt://E1:F9:C6:24:71:C8", connect_timeout=5) as rd:
     ...
 ```
 
@@ -308,7 +310,7 @@ exposes it as RTU over TCP:
 - client listener: `5020` by default (where `riden` connects);
 - mappings are `IP -> unit ID` in `modbushub.toml`.
 
-### 0. What you need
+### What you need
 
 - A PSU with the stock WiFi module. Use **2.4 GHz WiFi only**, WPA2; disable
   router AP isolation and WMM.
@@ -412,9 +414,7 @@ same LAN. Some WiFi modules need another power cycle or re-provisioning.
 Once the supply is connected, connect through the hub:
 
 ```python
-async with Riden.connect(
-    "tcp://<hub_ip>:<hub_port>", address=<psu_address>
-) as rd:
+async with Riden.connect("tcp://<hub_ip>:<hub_port>", address=<psu_address>) as rd:
     print(await rd.read("v", "i", "p", "en"))
 ```
 
@@ -698,9 +698,7 @@ The scope nests, and an explicit `deps=` argument overrides the scope.
 Dependencies can also be established for the whole session:
 
 ```python
-async with Riden.connect(
-    "bt://E1:F9:C6:24:71:C8", deps={"i_range": 0}
-) as rd:
+async with Riden.connect("bt://E1:F9:C6:24:71:C8", deps={"i_range": 0}) as rd:
     value = await rd.read("i")  # I_RANGE is taken from the session defaults
 ```
 
@@ -741,10 +739,7 @@ needed:
 
 ```python
 # No reads: scale, limit and tolerance come from deps
-await rd.write(
-    i_set=0.5,
-    deps={"i_scale": 10000, "i_max": 6, "i_tolerance": 0.1},
-)
+await rd.write(i_set=0.5, deps={"i_scale": 10000, "i_max": 6, "i_tolerance": 0.1})
 ```
 
 Values passed as fields are authoritative: if a field is both written and
